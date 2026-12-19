@@ -45,6 +45,8 @@
   .tvb:hover{background:var(--panel2);}
   .tvsep{width:1px; align-self:stretch; background:var(--line); margin:3px 6px;}
   .tfc.on{color:var(--blue);}
+  #drawTLB.on{color:#fff; background:var(--blue);}
+  #drawCv{position:absolute; inset:0; z-index:3; pointer-events:none;}
   #symB{font-weight:700; font-size:15px;}
   #symMenu{display:none; position:absolute; top:100%; left:0; z-index:30; background:var(--panel); border:1px solid var(--line);
            border-radius:6px; box-shadow:0 4px 14px rgba(0,0,0,.15); min-width:150px; padding:4px 0;}
@@ -155,6 +157,9 @@
   <div class="tvsep"></div>
   <div class="tvb" id="zoomOutB" title="Zoom out">−</div>
   <div class="tvb" id="zoomInB" title="Zoom in">+</div>
+  <div class="tvsep"></div>
+  <div class="tvb" id="drawTLB" title="Draw trendline">✎</div>
+  <div class="tvb" id="undoDrawB" title="Remove last drawing">⌫</div>
   <div class="grow"></div>
   <div class="tvb" id="liveB">Go to live ▸|</div>
   <div class="tvb" id="gear" title="Settings">⚙</div>
@@ -169,6 +174,7 @@
 
 <div id="chartWrap">
   <div id="chart"></div>
+  <canvas id="drawCv"></canvas>
   <div id="autoB" class="on" title="Auto-fit price scale (or double-click the price scale)">A</div>
   <div id="legend"><div id="lgSym"></div><div id="lgOhlc"></div><div id="lgEma"></div><div id="sessionTag"></div></div>
   <div id="banner"></div>
@@ -236,6 +242,8 @@
   <label class="set">Rulebook: structural-stop alerts <input type="checkbox" id="structC" checked></label>
   <p style="margin-top:10px">Standing levels (one price per line — kept across sessions; per-day levels are marked on the chart before you press START):</p>
   <textarea id="lvlIn" placeholder="574.50&#10;576.20"></textarea>
+  <h3>Session day</h3>
+  <label class="set"><span>Day to replay</span><select id="dayPick" style="min-width:180px"><option value="random">🎲 Random (date hidden)</option></select></label>
   <p style="margin-top:10px">Real data auto-loads from the app's site (data folder in the repo). Manual import is the fallback — JSON <code>[{time,open,high,low,close,volume}]</code> or TradingView CSV. Pick the instrument, then choose the file.</p>
   <div style="display:flex; gap:8px; align-items:center;">
     <select id="impSym"><option>SPY</option><option>QQQ</option><option>ES</option><option>NQ</option></select>
@@ -264,7 +272,7 @@
 <script src="lightweight-charts.js"></script>
 <script>
 "use strict";
-const VERSION = "v5.5";
+const VERSION = "v5.6";
 /* =============== config / state =============== */
 const TICKS = 24;
 const INST = {
@@ -301,6 +309,9 @@ let dragLine = null, dragLvIdx = -1, dragLastY = null;
 let dragOffY = 0, scaleLock = null;    // TV-feel: keep line under the finger, freeze scale while dragging
 
 let phase = "setup";
+let pickDay = "random";                 // "random" or a YYYY-MM-DD from the loaded data
+let drawings = [];                      // trendlines: {a:{seg,m}, b:{seg,m}, p1, p2}
+let drawMode = false, newDraw = null;
 let ordMode = false, ordPx = null;
 let pend = null;
 let sessLv = [];
@@ -369,6 +380,14 @@ function loadCfg(){
     Object.assign(cfg, j);
   }catch(_){}
 }
+function fillDayPick(s){
+  const el = $("dayPick"); if(!el) return;
+  const days = (importedBySym[s]||[]).map(d=>d.date).filter(Boolean).slice().reverse();
+  el.innerHTML = '<option value="random">\ud83c\udfb2 Random (date hidden)</option>' +
+    days.map(d=>'<option value="'+d+'">'+d+'</option>').join('');
+  el.value = (pickDay!=="random" && days.includes(pickDay)) ? pickDay : "random";
+  if(el.value==="random") pickDay="random";
+}
 function reflectSettings(){
   $("lightC").checked = cfg.theme==="light";
   $("cbC").checked = cfg.cb;
@@ -379,6 +398,7 @@ function reflectSettings(){
   $("r1545C").checked = cfg.r1545; $("structC").checked = cfg.struct;
   $("lvlIn").value = cfg.custom.join("\n");
   document.querySelectorAll(".chip").forEach(x=>x.classList.toggle("on", x.dataset.sym===sym));
+  fillDayPick(pendingSym||sym);
 }
 
 /* =============== 0DTE option pricing =============== */
@@ -530,11 +550,17 @@ function newSession(){
   sessionNum++;
   stopTimer();
   const real = importedBySym[sym] && importedBySym[sym].length;
+  let chosen = null;
   if(real){
-    D = importedBySym[sym][Math.floor(rnd()*importedBySym[sym].length)];
+    const days = importedBySym[sym];
+    const di = pickDay!=="random" ? days.findIndex(d=>d.date===pickDay) : -1;
+    D = di>=0 ? days[di] : days[Math.floor(rnd()*days.length)];
+    chosen = di>=0 ? D.date : null;
   } else {
     D = genDay(inst().px0());
   }
+  drawings=[]; newDraw=null;
+  if(drawMode){ drawMode=false; const db=$("drawTLB"); if(db) db.classList.remove("on"); chartEl && (chartEl.style.cursor=""); }
   computeLevels();
   done=[]; forming=null; barIdx=0; tickIdx=0; ticks=[];
   price=null; prevPrice=null; dayOver=false;
@@ -547,7 +573,8 @@ function newSession(){
   phase = "setup";
   const tag=$("sessionTag");
   $("symTxt").textContent = dispSym();
-  tag.textContent = VERSION + " • Session " + sessionNum + (real? " • REAL DATA • date hidden" : " • ⚠ SIMULATED DATA");
+  tag.textContent = VERSION + " • Session " + sessionNum +
+    (real ? (chosen ? " • REAL DATA • " + chosen : " • REAL DATA • date hidden") : " • ⚠ SIMULATED DATA");
   tag.style.color = real ? "var(--green)" : "var(--amber)";
   hideBanner(); updateHUD(); syncBrkt(); renderActions();
   paused=false; $("pauseB").textContent="⏸";
@@ -757,7 +784,7 @@ function renderActions(){
 function updateHint(){
   const h=$("brktHint");
   if(phase==="setup"){
-    h.textContent = "Mark your levels: pan/zoom the prior day & premarket, ＋ ADD LEVEL drops a line (drag to place, drag off-chart to delete), then START SESSION (or Space).";
+    h.textContent = "Mark your levels: ＋ ADD LEVEL drops a horizontal line, ✎ draws trendlines (drag endpoints to adjust, off-chart to delete), then START SESSION (or Space).";
   } else if(ordMode){
     h.textContent = "Drag the entry line to your price (touch away from it to pan), then BUY or SELL. At market it fills instantly; away from it, the order rests with an SL/TP bracket.";
   } else if(pend){
@@ -1096,11 +1123,13 @@ function draw(){
   if(!legendHover) updateLegend(null);
   const lb=$("liveB"); const sp = chart.timeScale().scrollPosition();
   const show = sp < -3 ? "block" : "none"; if(lb.style.display!==show) lb.style.display=show;
+  renderDrawings();
 }
 function goLive(){ chart.timeScale().scrollToRealTime(); }
 chart.timeScale().subscribeVisibleLogicalRangeChange(()=>{
   const lb=$("liveB"); const show = chart.timeScale().scrollPosition() < -3 ? "block" : "none";
   if(lb.style.display!==show) lb.style.display=show;
+  renderDrawings();
 });
 
 /* ---- TradingView-style legend (top-left) ---- */
@@ -1159,7 +1188,21 @@ chartEl.addEventListener("pointerdown", e=>{
   const r = chartEl.getBoundingClientRect();
   const x = e.clientX - r.left, y = e.clientY - r.top;
   if(x > chartEl.clientWidth - chart.priceScale("right").width() || y > paneH()) return; // axes keep TV behavior
-  const h = hitLine(y);
+  if(drawMode){
+    const lg = chart.timeScale().coordinateToLogical(x), pr = pOf(y);
+    if(lg!=null && pr!=null){
+      const dm = dmOfLogical(lg);
+      if(dm){
+        newDraw = {a:dm, b:{seg:dm.seg, m:dm.m}, p1:pr, p2:pr};
+        drag = {kind:"nd", x0:x, y0:y, moved:false};
+        lockChart(true);
+        try{ chartEl.setPointerCapture(e.pointerId); }catch(_){}
+        e.stopPropagation(); e.preventDefault();
+      }
+    }
+    return;
+  }
+  const h = hitLine(y) || (p => p ? {kind:"dpt", di:p.di, end:p.end, offY:0} : null)(hitDrawPt(x,y));
   if(!h) return;
   drag = h; lockChart(true);
   try{ chartEl.setPointerCapture(e.pointerId); }catch(_){}
@@ -1168,7 +1211,25 @@ chartEl.addEventListener("pointerdown", e=>{
 chartEl.addEventListener("pointermove", e=>{
   if(!drag) return;
   const r = chartEl.getBoundingClientRect();
-  const y = e.clientY - r.top - drag.offY;
+  const x = e.clientX - r.left;
+  const y = e.clientY - r.top - (drag.offY||0);
+  if(drag.kind==="nd" || drag.kind==="dpt"){
+    const lg = chart.timeScale().coordinateToLogical(x), pr = pOf(y);
+    if(lg!=null && pr!=null){
+      const dm = dmOfLogical(lg);
+      if(dm){
+        if(drag.kind==="nd" && newDraw){
+          if(Math.abs(x-drag.x0)+Math.abs(y-drag.y0) > 8) drag.moved = true;
+          newDraw.b = dm; newDraw.p2 = pr;
+        } else if(drag.kind==="dpt"){
+          const dw = drawings[drag.di];
+          if(dw){ if(drag.end==="a"){ dw.a=dm; dw.p1=pr; } else { dw.b=dm; dw.p2=pr; } drag.lastY=y; }
+        }
+      }
+    }
+    renderDrawings();
+    e.stopPropagation(); return;
+  }
   const raw = pOf(y); if(raw==null) return;
   const p = snap(raw), t = inst().tick;
   if(drag.kind==="ord") ordPx = p;
@@ -1184,6 +1245,15 @@ chartEl.addEventListener("pointermove", e=>{
 }, {capture:true});
 const endDrag = e=>{
   if(!drag) return;
+  if(drag.kind==="nd"){
+    if(newDraw && drag.moved) drawings.push(newDraw);
+    newDraw=null; setDrawMode(false);
+    drag=null; lockChart(false); renderDrawings(); syncLines(); return;
+  }
+  if(drag.kind==="dpt"){
+    if(drag.lastY!=null && (drag.lastY<12 || drag.lastY>paneH()-6)) drawings.splice(drag.di,1);
+    drag=null; lockChart(false); renderDrawings(); syncLines(); return;
+  }
   if(drag.kind==="lvl" && drag.lastY!=null && (drag.lastY<12 || drag.lastY>paneH()-6)) sessLv.splice(drag.idx,1);
   if(drag.kind==="sl"||drag.kind==="tp") checkStops();
   drag=null; lockChart(false);
@@ -1196,9 +1266,10 @@ const endDrag = e=>{
 chartEl.addEventListener("pointerup", endDrag, {capture:true});
 chartEl.addEventListener("pointercancel", endDrag, {capture:true});
 chartEl.addEventListener("pointermove", e=>{   // grab cursor hint over draggable lines (desktop)
-  if(drag || e.pointerType!=="mouse") return;
+  if(drag || drawMode || e.pointerType!=="mouse") return;
   const r = chartEl.getBoundingClientRect();
-  chartEl.style.cursor = hitLine(e.clientY - r.top) ? "ns-resize" : "";
+  const x = e.clientX - r.left, y = e.clientY - r.top;
+  chartEl.style.cursor = hitLine(y) ? "ns-resize" : (hitDrawPt(x,y) ? "move" : "");
 });
 
 /* ---- TradingView-style free pan: drag up/down moves price too (auto-scale switches off; "A" restores) ---- */
@@ -1207,7 +1278,7 @@ function visRange(){ const top=pOf(0), bot=pOf(paneH()); return (top==null||bot=
 function setManualFromVis(v){ const h=v.top-v.bot; manualY={min:v.bot+MB*h, max:v.top-MT*h}; }
 function applyScale(){ chart.priceScale("right").applyOptions({autoScale:true}); refreshAutoBtn(); }
 function refreshAutoBtn(){ $("autoB").classList.toggle("on", !manualY); }
-function autoOn(){ manualY=null; applyScale(); }
+function autoOn(){ manualY=null; applyScale(); if(typeof renderDrawings==="function") renderDrawings(); }
 let vpan = null;
 chartEl.addEventListener("pointerdown", e=>{
   if(drag) return;
@@ -1224,7 +1295,7 @@ chartEl.addEventListener("pointermove", e=>{
   vpan.on = true;
   const ppx = (vpan.v.top-vpan.v.bot)/paneH();
   setManualFromVis({top:vpan.v.top+dy*ppx, bot:vpan.v.bot+dy*ppx});
-  applyScale();
+  applyScale(); renderDrawings();
 });
 const endVpan = ()=>{
   if(vpan && vpan.axis){            // user stretched the price scale: keep that window, TV-style
@@ -1245,10 +1316,91 @@ chartEl.addEventListener("wheel", e=>{
   e.preventDefault(); e.stopPropagation();
   const v = visRange(); if(!v) return;
   const f = e.deltaY>0 ? 1.12 : 1/1.12, mid=(v.top+v.bot)/2, half=(v.top-v.bot)/2*f;
-  setManualFromVis({top:mid+half, bot:mid-half}); applyScale();
+  setManualFromVis({top:mid+half, bot:mid-half}); applyScale(); renderDrawings();
 }, {capture:true, passive:false});
 $("autoB").addEventListener("click", autoOn);
 $("liveB").addEventListener("click", goLive);
+
+/* ---- drawing tools: trendlines, anchored to (segment, minute, price) so they survive pan/zoom/TF switches ---- */
+const drawCv = $("drawCv"), dctx = drawCv.getContext("2d");
+const segOf = b => b.prev ? "prev" : b.pre ? "pre" : "sess";
+function logicalOfDM(d){
+  if(dispTf==="D" || !dispBars.length) return null;
+  const T = dispTf;
+  let idx = -1;
+  for(let i=0;i<dispBars.length;i++){
+    if(segOf(dispBars[i])!==d.seg) continue;
+    if(idx<0) idx = i;
+    if(dispBars[i].m <= d.m) idx = i; else break;
+  }
+  if(idx<0) return null;
+  return idx + (d.m - dispBars[idx].m)/T;
+}
+function dmOfLogical(lg){
+  if(dispTf==="D" || !dispBars.length) return null;
+  const T = dispTf, n = dispBars.length;
+  const i = clamp(Math.floor(lg), 0, n-1);
+  const b = dispBars[i];
+  return {seg:segOf(b), m: b.m + (lg - i)*T};
+}
+function renderDrawings(){
+  const w = chartEl.clientWidth, h = chartEl.clientHeight;
+  if(!w || !h) return;
+  const dpr = devicePixelRatio || 1;
+  if(drawCv.width!==Math.round(w*dpr) || drawCv.height!==Math.round(h*dpr)){
+    drawCv.width = Math.round(w*dpr); drawCv.height = Math.round(h*dpr);
+  }
+  dctx.setTransform(dpr,0,0,dpr,0,0);
+  dctx.clearRect(0,0,w,h);
+  if(dispTf==="D") return;
+  const ph = paneH(), pw = w - chart.priceScale("right").width();
+  dctx.save(); dctx.beginPath(); dctx.rect(0,0,pw,ph); dctx.clip();
+  const ts = chart.timeScale();
+  const pt = (dm,p) => {
+    const lg = logicalOfDM(dm); if(lg==null) return null;
+    const x = ts.logicalToCoordinate(lg); if(x==null) return null;
+    const y = yOf(p); if(y==null) return null;
+    return {x,y};
+  };
+  const all = newDraw ? drawings.concat([newDraw]) : drawings;
+  all.forEach(dw=>{
+    const A = pt(dw.a, dw.p1), B = pt(dw.b, dw.p2);
+    if(!A || !B) return;
+    dctx.strokeStyle = "#2962ff"; dctx.lineWidth = 2;
+    dctx.beginPath(); dctx.moveTo(A.x,A.y); dctx.lineTo(B.x,B.y); dctx.stroke();
+    [A,B].forEach(P=>{
+      dctx.fillStyle = "#ffffff"; dctx.strokeStyle = "#2962ff"; dctx.lineWidth = 1.5;
+      dctx.beginPath(); dctx.arc(P.x,P.y,4,0,Math.PI*2); dctx.fill(); dctx.stroke();
+    });
+  });
+  dctx.restore();
+}
+function hitDrawPt(x,y){
+  if(dispTf==="D") return null;
+  const ts = chart.timeScale();
+  for(let i=drawings.length-1;i>=0;i--){
+    const dw = drawings[i];
+    for(const end of ["a","b"]){
+      const lg = logicalOfDM(dw[end]); if(lg==null) continue;
+      const ex = ts.logicalToCoordinate(lg), ey = yOf(end==="a"?dw.p1:dw.p2);
+      if(ex==null||ey==null) continue;
+      if(Math.abs(x-ex)<14 && Math.abs(y-ey)<14) return {di:i, end};
+    }
+  }
+  return null;
+}
+function setDrawMode(on){
+  drawMode = on; newDraw = null;
+  $("drawTLB").classList.toggle("on", drawMode);
+  chartEl.style.cursor = drawMode ? "crosshair" : "";
+}
+$("drawTLB").addEventListener("click", ()=>{
+  if(dispTf==="D"){ showBanner("Drawings work on the intraday views (1m / 5m / 15m)","warn"); return; }
+  setDrawMode(!drawMode);
+  if(drawMode) showBanner("Trendline: drag on the chart from start point to end point","warn");
+});
+$("undoDrawB").addEventListener("click", ()=>{ drawings.pop(); newDraw=null; renderDrawings(); });
+new ResizeObserver(()=>renderDrawings()).observe(chartEl);
 function zoomBy(f){ const ts=chart.timeScale(); ts.applyOptions({barSpacing:clamp(ts.options().barSpacing*f, 1.5, 40)}); }
 $("zoomInB").addEventListener("click", ()=>zoomBy(1.35));
 $("zoomOutB").addEventListener("click", ()=>zoomBy(1/1.35));
@@ -1461,8 +1613,10 @@ document.querySelectorAll(".chip").forEach(el=>{
   el.addEventListener("click", ()=>{
     document.querySelectorAll(".chip").forEach(x=>x.classList.remove("on"));
     el.classList.add("on"); pendingSym = el.dataset.sym;
+    fillDayPick(pendingSym);
   });
 });
+$("dayPick").addEventListener("change", ()=>{ pickDay = $("dayPick").value; });
 function applySettings(){
   cfg.qty = clamp(+$("qtyIn").value||1, 1, 100000);
   cfg.theme = $("lightC").checked ? "light" : "dark";
