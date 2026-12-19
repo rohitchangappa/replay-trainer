@@ -61,7 +61,17 @@
   #autoB{position:absolute; right:6px; bottom:4px; z-index:5; width:22px; height:20px; line-height:20px; text-align:center;
          font-size:12px; font-weight:700; border-radius:3px; color:var(--muted); cursor:pointer; background:var(--panel);}
   #autoB.on{color:#fff; background:var(--blue);}
-  #legend{position:absolute; top:6px; left:8px; z-index:4; pointer-events:none; font-size:13px; line-height:1.55;
+  #tradePanel{position:absolute; top:6px; left:8px; z-index:6; display:flex; align-items:stretch;
+    border-radius:6px; overflow:hidden; box-shadow:0 2px 8px rgba(0,0,0,.18);}
+  .tpB{min-width:84px; padding:5px 10px; color:#fff; text-align:center; cursor:pointer; line-height:1.15;}
+  .tpB small{display:block; font-size:10px; font-weight:700; opacity:.9; letter-spacing:.4px;}
+  .tpB b{font-size:14px; font-weight:700;}
+  #tpSell{background:var(--red);} #tpBuy{background:var(--blue);}
+  .tpB:active{filter:brightness(1.18);}
+  #tpSpread{background:var(--panel); color:var(--muted); font-size:11px; display:flex; align-items:center;
+    padding:0 7px; border-top:1px solid var(--line); border-bottom:1px solid var(--line);}
+  #tradePanel.off .tpB{opacity:.45; pointer-events:none;}
+  #legend{position:absolute; top:52px; left:8px; z-index:4; pointer-events:none; font-size:13px; line-height:1.55;
           font-family:-apple-system,BlinkMacSystemFont,"Trebuchet MS",Roboto,Ubuntu,sans-serif; color:var(--text);}
   #lgSym{font-weight:700; font-size:14px;}
   #legend b{font-weight:500;}
@@ -175,6 +185,11 @@
 <div id="chartWrap">
   <div id="chart"></div>
   <canvas id="drawCv"></canvas>
+  <div id="tradePanel" class="off">
+    <div class="tpB" id="tpSell" title="Market sell — Shift+S"><small id="tpSellL">SELL</small><b id="bidPx">—</b></div>
+    <div id="tpSpread">—</div>
+    <div class="tpB" id="tpBuy" title="Market buy — Shift+B"><small id="tpBuyL">BUY</small><b id="askPx">—</b></div>
+  </div>
   <div id="autoB" class="on" title="Auto-fit price scale (or double-click the price scale)">A</div>
   <div id="legend"><div id="lgSym"></div><div id="lgOhlc"></div><div id="lgEma"></div><div id="sessionTag"></div></div>
   <div id="banner"></div>
@@ -272,7 +287,7 @@
 <script src="lightweight-charts.js"></script>
 <script>
 "use strict";
-const VERSION = "v5.6";
+const VERSION = "v5.7";
 /* =============== config / state =============== */
 const TICKS = 24;
 const INST = {
@@ -743,6 +758,35 @@ function placeOrder(dir){
   syncBrkt(); renderActions(); draw();
 }
 
+/* =============== one-click market orders (TV-style buy/sell panel) =============== */
+const bidPxV = ()=> price==null ? null : snap(price - inst().tick);
+const askPxV = ()=> price==null ? null : snap(price + inst().tick);
+function mktOrder(dir){
+  if(phase!=="live" || dayOver || price==null) return;
+  if(ordMode){ placeOrder(dir); return; }      // entry line out: order at the line's price
+  if(pos){
+    if(pos.dir!==dir){ closePos("One-click close"); showBanner("Position closed","warn"); }
+    else showBanner("Already "+(dir===1?"long":"short")+" — one position at a time","warn");
+    return;
+  }
+  if(pend){ showBanner("Cancel the resting order first (Esc)","warn"); return; }
+  const fill = dir===1 ? askPxV() : bidPxV();  // market orders cross the spread, like real fills
+  openPos(dir, fill);
+  showBanner((dir===1 ? (tradingOptions()?"Bought CALL":"Bought") : (tradingOptions()?"Bought PUT":"Sold"))
+             +" "+cfg.qty+" at "+fill.toFixed(2),"warn");
+}
+function syncTradePanel(){
+  const tpn=$("tradePanel"); if(!tpn) return;
+  const live = phase==="live" && !dayOver && price!=null;
+  tpn.classList.toggle("off", !live);
+  $("bidPx").textContent = live ? bidPxV().toFixed(2) : "—";
+  $("askPx").textContent = live ? askPxV().toFixed(2) : "—";
+  $("tpSpread").textContent = live ? (askPxV()-bidPxV()).toFixed(2) : "—";
+  const o = tradingOptions();
+  $("tpSellL").textContent = o ? "PUT" : "SELL";
+  $("tpBuyL").textContent  = o ? "CALL" : "BUY";
+}
+
 /* =============== action row =============== */
 function renderActions(){
   const a=$("actRow");
@@ -792,7 +836,7 @@ function updateHint(){
   } else if(pos){
     h.style.display="none"; return;
   } else {
-    h.textContent = "Keys: Shift+B buy · Shift+S sell · Shift+F flatten · Space pause · → next bar · Esc cancel.  ⊕ TRADE opens an entry line — drag it, then Shift+B / Shift+S.";
+    h.textContent = "One-click BUY / SELL panel = instant market order (hotkeys Shift+B / Shift+S; Shift+F flatten). ⊕ TRADE opens a draggable entry line for limit orders.";
   }
   h.style.display="block";
 }
@@ -820,6 +864,7 @@ function updateHUD(){
   $("tmV").textContent = dayOver ? "Closed" : (phase==="setup" ? "Pre-open" : timeStr());
   const tb=$("tradeB"); if(tb) tb.disabled = !!pos || !!pend || dayOver || price==null;
   const eb=$("exitB2"); if(eb){ eb.disabled=!pos; eb.className="abtn exit"+(pos?" live":""); }
+  syncTradePanel();
   const pr=$("premRow");
   if(pos && pos.opt && price!=null){
     pr.className="show";
@@ -830,6 +875,8 @@ function updateHUD(){
     ce.className = chg>=0?"pos":"neg";
   } else pr.className="";
 }
+$("tpBuy").addEventListener("click", ()=>mktOrder(1));
+$("tpSell").addEventListener("click", ()=>mktOrder(-1));
 let bannerT=null;
 function showBanner(msg, cls){
   const b=$("banner"); b.textContent=msg; b.className = cls||""; b.style.display="block";
@@ -1569,16 +1616,7 @@ document.addEventListener("keydown", e=>{
   const k = e.code;
   if(e.shiftKey && (k==="KeyB" || k==="KeyS")){
     e.preventDefault();
-    if(phase!=="live" || dayOver || price==null) return;
-    const dir = k==="KeyB" ? 1 : -1;
-    if(pos){
-      if(pos.dir!==dir){ closePos("Hotkey "+(dir===1?"Shift+B":"Shift+S")); showBanner("Position closed (hotkey)","warn"); }
-      return;                                   // one position at a time — no adds
-    }
-    if(ordMode){ placeOrder(dir); return; }     // entry line out: order at the line's price
-    if(pend){ showBanner("Cancel the resting order first (Esc)","warn"); return; }
-    openPos(dir, price);
-    showBanner((dir===1?"Bought":"Sold")+" "+cfg.qty+" at market "+price.toFixed(2),"warn");
+    mktOrder(k==="KeyB" ? 1 : -1);
     return;
   }
   if(e.shiftKey && (k==="KeyF" || k==="KeyX")){
