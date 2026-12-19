@@ -287,7 +287,7 @@
 <script src="lightweight-charts.js"></script>
 <script>
 "use strict";
-const VERSION = "v5.7";
+const VERSION = "v5.8";
 /* =============== config / state =============== */
 const TICKS = 24;
 const INST = {
@@ -801,24 +801,33 @@ function renderActions(){
     $("startB").onclick = startSession;
   } else if(ordMode){
     const o = tradingOptions();
-    a.innerHTML = '<button class="abtn buy" id="buyB">'+(o?"BUY CALL ▲":"BUY / LONG ▲")+'</button>'+
-                  '<button class="abtn sell" id="sellB">'+(o?"BUY PUT ▼":"SELL / SHORT ▼")+'</button>'+
+    a.innerHTML = '<button class="abtn buy" id="buyB">'+(o?"BUY CALL @ LINE":"BUY @ LINE")+'</button>'+
+                  '<button class="abtn sell" id="sellB">'+(o?"BUY PUT @ LINE":"SELL @ LINE")+'</button>'+
                   '<button class="abtn neutral" id="cxB" style="flex:.6">CANCEL</button>';
     $("buyB").onclick = ()=>placeOrder(1);
     $("sellB").onclick = ()=>placeOrder(-1);
     $("cxB").onclick = ()=>{ ordMode=false; ordPx=null; renderActions(); draw(); };
   } else {
-    a.innerHTML = '<button class="abtn trade" id="tradeB">⊕ TRADE</button>'+
-                  (pend ? '<button class="abtn neutral" id="cxOB">✕ ORDER @ '+pend.px.toFixed(2)+'</button>' : '')+
-                  '<button class="abtn exit'+(pos?" live":"")+'" id="exitB2">EXIT POSITION</button>';
-    const tb=$("tradeB");
-    tb.disabled = !!pos || !!pend || dayOver || price==null;
-    tb.onclick = ()=>{
-      if(tb.disabled) return;
-      ordMode=true; ordPx=price;
-      renderActions(); draw();
-    };
+    const o = tradingOptions();
+    a.innerHTML = '<button class="abtn buy" id="mBuyB">'+(o?"BUY CALL ▲":"BUY ▲")+'</button>'+
+                  '<button class="abtn sell" id="mSellB">'+(o?"BUY PUT ▼":"SELL ▼")+'</button>'+
+                  (pend ? '<button class="abtn neutral" id="cxOB">✕ LMT @ '+pend.px.toFixed(2)+'</button>'
+                        : '<button class="abtn neutral" id="tradeB" style="flex:.75">⊕ LIMIT</button>')+
+                  '<button class="abtn exit'+(pos?" live":"")+'" id="exitB2" style="flex:.9">EXIT POSITION</button>';
+    const live = phase==="live" && !dayOver && price!=null;
+    $("mBuyB").disabled = !live; $("mSellB").disabled = !live;
+    $("mBuyB").onclick = ()=>mktOrder(1);
+    $("mSellB").onclick = ()=>mktOrder(-1);
     if(pend) $("cxOB").onclick = ()=>{ pend=null; syncBrkt(); renderActions(); draw(); };
+    else {
+      const tb=$("tradeB");
+      tb.disabled = !!pos || dayOver || price==null;
+      tb.onclick = ()=>{
+        if(tb.disabled) return;
+        ordMode=true; ordPx=price;
+        renderActions(); draw();
+      };
+    }
     const eb=$("exitB2");
     eb.disabled = !pos;
     eb.onclick = ()=>{ if(pos) closePos("Manual exit"); };
@@ -830,13 +839,13 @@ function updateHint(){
   if(phase==="setup"){
     h.textContent = "Mark your levels: ＋ ADD LEVEL drops a horizontal line, ✎ draws trendlines (drag endpoints to adjust, off-chart to delete), then START SESSION (or Space).";
   } else if(ordMode){
-    h.textContent = "Drag the entry line to your price (touch away from it to pan), then BUY or SELL. At market it fills instantly; away from it, the order rests with an SL/TP bracket.";
+    h.textContent = "Limit order: drag the line to your level (touch away from it to pan), then BUY or SELL @ LINE. It rests with an SL/TP bracket and fills when price touches it.";
   } else if(pend){
     h.textContent = "Order resting — drag the ORDER, SL or TP lines to adjust the bracket. ✕ cancels. Fills (with its bracket) when price touches the entry.";
   } else if(pos){
     h.style.display="none"; return;
   } else {
-    h.textContent = "One-click BUY / SELL panel = instant market order (hotkeys Shift+B / Shift+S; Shift+F flatten). ⊕ TRADE opens a draggable entry line for limit orders.";
+    h.textContent = "BUY / SELL = instant market order (Shift+B / Shift+S; Shift+F flatten). ⊕ LIMIT opens a draggable entry line to buy or sell at your level.";
   }
   h.style.display="block";
 }
@@ -862,6 +871,9 @@ function updateHUD(){
   else { posEl.textContent = pend ? "Order…" : "Flat"; posEl.className="v"; }
   $("pxV").textContent = fmt(price);
   $("tmV").textContent = dayOver ? "Closed" : (phase==="setup" ? "Pre-open" : timeStr());
+  const live = phase==="live" && !dayOver && price!=null;
+  const mb=$("mBuyB"); if(mb) mb.disabled = !live;
+  const ms=$("mSellB"); if(ms) ms.disabled = !live;
   const tb=$("tradeB"); if(tb) tb.disabled = !!pos || !!pend || dayOver || price==null;
   const eb=$("exitB2"); if(eb){ eb.disabled=!pos; eb.className="abtn exit"+(pos?" live":""); }
   syncTradePanel();
